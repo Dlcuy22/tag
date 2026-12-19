@@ -1,71 +1,66 @@
-# MP3/MP4/OGG/FLAC metadata parsing library
-[![GoDoc](https://pkg.go.dev/badge/github.com/dhowden/tag)](https://pkg.go.dev/github.com/dhowden/tag)
+# tag
 
-This package provides MP3 (ID3v1,2.{2,3,4}) and MP4 (ACC, M4A, ALAC), OGG and FLAC metadata detection, parsing and artwork extraction.
+Go library for reading and writing embedded audio metadata tags and cover artwork.
 
-Detect and parse tag metadata from an `io.ReadSeeker` (i.e. an `*os.File`):
+This repository is a maintained fork of [github.com/dhowden/tag](https://github.com/dhowden/tag) extended with unified tag writing, multi-value metadata extraction, and WAV support.
+
+## Supported Formats
+
+| Container / Tag Format | Read | Write |
+| --- | --- | --- |
+| MP3 (ID3v1, ID3v2.2, ID3v2.3, ID3v2.4) | Yes | Yes (ID3v2.3 / ID3v2.4) |
+| MP4 / M4A / M4B / M4P / ALAC (`moov/udta/meta/ilst`) | Yes | Yes (with `stco`/`co64`/`tfhd` offset shifting) |
+| FLAC (`VORBIS_COMMENT`, `PICTURE`) | Yes | Yes |
+| Ogg Vorbis & Ogg Opus (`\x03vorbis`, `OpusTags`, `METADATA_BLOCK_PICTURE`) | Yes | Yes (multi-page & CRC-32 framed) |
+| WAV (`RIFF` `WAVE` `id3 ` & `LIST INFO`) | Yes | Yes |
+| DSF (ID3v2) | Yes | - |
+
+## Usage
 
 ```go
-m, err := tag.ReadFrom(f)
-if err != nil {
-	log.Fatal(err)
+package main
+
+import (
+	"log"
+	"os"
+
+	"github.com/dlcuy22/tag"
+)
+
+func main() {
+	f, err := os.Open("track.flac")
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer f.Close()
+
+	m, err := tag.ReadFrom(f)
+	if err != nil {
+		log.Fatal(err)
+	}
+	log.Println(m.Format(), m.FileType(), m.Title(), m.Artist())
+
+	if ext, ok := m.(tag.ExtendedMetadata); ok {
+		log.Println("Artists:", ext.Artists(), "Date:", ext.Date(), "Pictures:", len(ext.Pictures()))
+	}
+
+	err = tag.WriteFile("track.flac", "track.flac", tag.Tags{
+		Title:   "Updated Title",
+		Artists: []string{"Primary Artist", "Featured Artist"},
+		Date:    "2024-05-12",
+	}, tag.WriteOptions{Mode: tag.WriteMerge})
+	if err != nil {
+		log.Fatal(err)
+	}
 }
-log.Print(m.Format()) // The detected format.
-log.Print(m.Title())  // The title of the track (see Metadata interface for more details).
 ```
 
-Parsed metadata is exported via a single interface (giving a consistent API for all supported metadata formats).
+## Write Modes
 
-```go
-// Metadata is an interface which is used to describe metadata retrieved by this package.
-type Metadata interface {
-	Format() Format
-	FileType() FileType
+- `tag.WriteMerge` (default): fills empty tag fields and artwork without overwriting existing tags.
+- `tag.WriteReplace`: updates supplied fields while preserving unrelated custom frames/atoms (such as `REPLAYGAIN_*`, `TXXX`, or custom MP4 atoms).
+- `tag.WriteOverwrite`: replaces container tag entries strictly with the supplied `tag.Tags`.
 
-	Title() string
-	Album() string
-	Artist() string
-	AlbumArtist() string
-	Composer() string
-	Genre() string
-	Year() int
+## License
 
-	Track() (int, int) // Number, Total
-	Disc() (int, int) // Number, Total
-
-	Picture() *Picture // Artwork
-	Lyrics() string
-	Comment() string
-
-	Raw() map[string]interface{} // NB: raw tag names are not consistent across formats.
-}
-```
-
-## Audio Data Checksum (SHA1)
-
-This package also provides a metadata-invariant checksum for audio files: only the audio data is used to
-construct the checksum.
-
-[https://pkg.go.dev/github.com/dhowden/tag#Sum](https://pkg.go.dev/github.com/dhowden/tag#Sum)
-
-## Tools
-
-There are simple command-line tools which demonstrate basic tag extraction and summing:
-
-```console
-$ go install github.com/dhowden/tag/cmd/tag@latest
-$ cd $GOPATH/bin
-$ ./tag 11\ High\ Hopes.m4a
-Metadata Format: MP4
-Title: High Hopes
-Album: The Division Bell
-Artist: Pink Floyd
-Composer: Abbey Road Recording Studios/David Gilmour/Polly Samson
-Year: 1994
-Track: 11 of 11
-Disc: 1 of 1
-Picture: Picture{Ext: jpeg, MIMEType: image/jpeg, Type: , Description: , Data.Size: 606109}
-
-$ ./sum 11\ High\ Hopes.m4a
-2ae208c5f00a1f21f5fac9b7f6e0b8e52c06da29
-```
+BSD 2-Clause License. See [LICENSE](LICENSE).

@@ -70,20 +70,23 @@ func (f atomNames) Name(n string) []string {
 type metadataMP4 struct {
 	fileType FileType
 	data     map[string]interface{}
+	multi    map[string][]string
+	pics     []*Picture
 }
 
 // ReadAtoms reads MP4 metadata atoms from the io.ReadSeeker into a Metadata, returning
 // non-nil error if there was a problem.
 func ReadAtoms(r io.ReadSeeker) (Metadata, error) {
-	m := metadataMP4{
+	m := &metadataMP4{
 		data:     make(map[string]interface{}),
+		multi:    make(map[string][]string),
 		fileType: UnknownFileType,
 	}
 	err := m.readAtoms(r)
 	return m, err
 }
 
-func (m metadataMP4) readAtoms(r io.ReadSeeker) error {
+func (m *metadataMP4) readAtoms(r io.ReadSeeker) error {
 	for {
 		name, size, err := readAtomHeader(r)
 		if err != nil {
@@ -91,6 +94,22 @@ func (m metadataMP4) readAtoms(r io.ReadSeeker) error {
 				return nil
 			}
 			return err
+		}
+
+		if name == "ftyp" && size >= 12 {
+			body, berr := readBytes(r, uint(size-8))
+			if berr != nil {
+				return berr
+			}
+			switch string(body[:4]) {
+			case "M4A ":
+				m.fileType = M4A
+			case "M4B ":
+				m.fileType = M4B
+			case "M4P ":
+				m.fileType = M4P
+			}
+			continue
 		}
 
 		switch name {
@@ -135,44 +154,41 @@ func (m metadataMP4) readAtoms(r io.ReadSeeker) error {
 	}
 }
 
-func (m metadataMP4) readAtomData(r io.ReadSeeker, name string, size uint32, processedData []string) error {
-	var b []byte
-	var err error
-	var contentType string
+func (m *metadataMP4) readAtomData(r io.ReadSeeker, name string, size uint32, processedData []string) error {
 	if len(processedData) > 0 {
-		b = []byte(strings.Join(processedData, ";")) // add delimiter if multiple data fields
-		contentType = "text"
-	} else {
-		// read the data
-		b, err = readBytes(r, uint(size))
-		if err != nil {
+		b := []byte(strings.Join(processedData, ";"))
+		if err := m.applyMP4DataItem(name, "text", b); err != nil {
 			return err
 		}
-		if len(b) < 8 {
-			return fmt.Errorf("invalid encoding: expected at least %d bytes, got %d", 8, len(b))
+		if len(processedData) > 1 {
+			m.multi[name] = append([]string(nil), processedData...)
 		}
-
-		// "data" + size (4 bytes each)
-		b = b[8:]
-
-		if len(b) < 4 {
-			return fmt.Errorf("invalid encoding: expected at least %d bytes, for class, got %d", 4, len(b))
-		}
-		class := getInt(b[1:4])
-		var ok bool
-		contentType, ok = atomTypes[class]
-		if !ok {
-			return fmt.Errorf("invalid content type: %v (%x) (%x)", class, b[1:4], b)
-		}
-
-		// 4: atom version (1 byte) + atom flags (3 bytes)
-		// 4: NULL (usually locale indicator)
-		if len(b) < 8 {
-			return fmt.Errorf("invalid encoding: expected at least %d bytes, for atom version and flags, got %d", 8, len(b))
-		}
-		b = b[8:]
+		return nil
 	}
 
+	raw, err := readBytes(r, uint(size))
+	if err != nil {
+		return err
+	}
+
+	return scanMP4Boxes(raw, func(subType string, subRaw []byte, hdrLen int) error {
+		if subType != "data" {
+			return nil
+		}
+		payload := subRaw[hdrLen:]
+		if len(payload) < 8 {
+			return fmt.Errorf("invalid encoding: expected at least %d bytes, got %d", 8, len(payload))
+		}
+		class := getInt(payload[1:4])
+		contentType, ok := atomTypes[class]
+		if !ok {
+			return fmt.Errorf("invalid content type: %v (%x) (%x)", class, payload[1:4], payload)
+		}
+		return m.applyMP4DataItem(name, contentType, payload[8:])
+	})
+}
+
+func (m *metadataMP4) applyMP4DataItem(name, contentType string, b []byte) error {
 	if name == "trkn" || name == "disk" {
 		if len(b) < 6 {
 			return fmt.Errorf("invalid encoding: expected at least %d bytes, for track and disk numbers, got %d", 6, len(b))
@@ -183,12 +199,9 @@ func (m metadataMP4) readAtomData(r io.ReadSeeker, name string, size uint32, pro
 		return nil
 	}
 
-	if contentType == "implicit" {
-		if name == "covr" {
-			if bytes.HasPrefix(b, pngHeader) {
-				contentType = "png"
-			}
-			// TODO(dhowden): Detect JPEG formats too (harder).
+	if contentType == "implicit" && name == "covr" {
+		if bytes.HasPrefix(b, pngHeader) {
+			contentType = "png"
 		}
 	}
 
@@ -201,7 +214,9 @@ func (m metadataMP4) readAtomData(r io.ReadSeeker, name string, size uint32, pro
 		return nil
 
 	case "text":
-		data = string(b)
+		s := string(b)
+		data = s
+		m.multi[name] = append(m.multi[name], s)
 
 	case "uint8":
 		if len(b) < 1 {
@@ -210,13 +225,17 @@ func (m metadataMP4) readAtomData(r io.ReadSeeker, name string, size uint32, pro
 		data = getInt(b[:1])
 
 	case "jpeg", "png":
-		data = &Picture{
+		pic := &Picture{
 			Ext:      contentType,
 			MIMEType: "image/" + contentType,
 			Data:     b,
 		}
+		data = pic
+		m.pics = append(m.pics, pic)
 	}
-	m.data[name] = data
+	if _, exists := m.data[name]; !exists {
+		m.data[name] = data
+	}
 
 	return nil
 }
@@ -264,7 +283,11 @@ func readCustomAtom(r io.ReadSeeker, size uint32) (_ string, data []string, _ er
 		case "mean", "name":
 			subNames[subName] = string(b[4:])
 		case "data":
-			data = append(data, string(b[4:]))
+			if len(b) >= 8 {
+				data = append(data, string(b[8:]))
+			} else {
+				data = append(data, string(b[4:]))
+			}
 		}
 	}
 
@@ -376,4 +399,46 @@ func (m metadataMP4) Picture() *Picture {
 	}
 	p, _ := v.(*Picture)
 	return p
+}
+
+func (m metadataMP4) Date() string {
+	return m.getString(atoms.Name("year"))
+}
+
+func (m metadataMP4) Artists() []string {
+	var out []string
+	for _, k := range atoms.Name("artist") {
+		if k == "" {
+			continue
+		}
+		out = append(out, m.multi[k]...)
+	}
+	return out
+}
+
+func (m metadataMP4) Pictures() []*Picture {
+	if len(m.pics) == 0 {
+		return nil
+	}
+	out := make([]*Picture, len(m.pics))
+	copy(out, m.pics)
+	return out
+}
+
+func (m metadataMP4) Values(key string) []string {
+	vals := m.multi[key]
+	if len(vals) == 0 {
+		for k, v := range m.multi {
+			if strings.EqualFold(k, key) {
+				vals = v
+				break
+			}
+		}
+	}
+	if len(vals) == 0 {
+		return nil
+	}
+	out := make([]string, len(vals))
+	copy(out, vals)
+	return out
 }

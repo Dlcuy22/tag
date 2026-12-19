@@ -17,13 +17,16 @@ import (
 
 func newMetadataVorbis() *metadataVorbis {
 	return &metadataVorbis{
-		c: make(map[string]string),
+		c:     make(map[string]string),
+		multi: make(map[string][]string),
 	}
 }
 
 type metadataVorbis struct {
-	c map[string]string // the vorbis comments
-	p *Picture
+	c     map[string]string   // the vorbis comments (first/primary value per key)
+	multi map[string][]string // all values per lowercase key
+	p     *Picture
+	pics  []*Picture
 }
 
 func (m *metadataVorbis) readVorbisComment(r io.Reader) error {
@@ -56,15 +59,21 @@ func (m *metadataVorbis) readVorbisComment(r io.Reader) error {
 		if err != nil {
 			return err
 		}
-		m.c[strings.ToLower(k)] = v
+		lk := strings.ToLower(k)
+		if _, exists := m.c[lk]; !exists {
+			m.c[lk] = v
+		}
+		m.multi[lk] = append(m.multi[lk], v)
 	}
 
-	if b64data, ok := m.c["metadata_block_picture"]; ok {
+	for _, b64data := range m.multi["metadata_block_picture"] {
 		data, err := base64.StdEncoding.DecodeString(b64data)
 		if err != nil {
 			return err
 		}
-		m.readPictureBlock(bytes.NewReader(data))
+		if err := m.readPictureBlock(bytes.NewReader(data)); err != nil {
+			return err
+		}
 	}
 
 	return nil
@@ -135,12 +144,16 @@ func (m *metadataVorbis) readPictureBlock(r io.Reader) error {
 		return err
 	}
 
-	m.p = &Picture{
+	pic := &Picture{
 		Ext:         ext,
 		MIMEType:    mime,
 		Type:        pictureType,
 		Description: desc,
 		Data:        data,
+	}
+	m.pics = append(m.pics, pic)
+	if m.p == nil || pic.Type == "Front Cover" || pic.Type == "Cover (front)" {
+		m.p = pic
 	}
 	return nil
 }
@@ -263,4 +276,40 @@ func (m *metadataVorbis) Comment() string {
 
 func (m *metadataVorbis) Picture() *Picture {
 	return m.p
+}
+
+func (m *metadataVorbis) Date() string {
+	if m.c["date"] != "" {
+		return m.c["date"]
+	}
+	return m.c["year"]
+}
+
+func (m *metadataVorbis) Artists() []string {
+	vals := m.multi["artist"]
+	if len(vals) == 0 {
+		return nil
+	}
+	out := make([]string, len(vals))
+	copy(out, vals)
+	return out
+}
+
+func (m *metadataVorbis) Pictures() []*Picture {
+	if len(m.pics) == 0 {
+		return nil
+	}
+	out := make([]*Picture, len(m.pics))
+	copy(out, m.pics)
+	return out
+}
+
+func (m *metadataVorbis) Values(key string) []string {
+	vals := m.multi[strings.ToLower(key)]
+	if len(vals) == 0 {
+		return nil
+	}
+	out := make([]string, len(vals))
+	copy(out, vals)
+	return out
 }

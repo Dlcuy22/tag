@@ -17,7 +17,7 @@ import (
 	"strings"
 
 	"github.com/dhowden/itl"
-	"github.com/dhowden/tag"
+	"github.com/dlcuy22/tag"
 )
 
 func decodeLocation(l string) (string, error) {

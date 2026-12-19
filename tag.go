@@ -6,12 +6,13 @@
 // parsing and artwork extraction.
 //
 // Detect and parse tag metadata from an io.ReadSeeker (i.e. an *os.File):
-// 	m, err := tag.ReadFrom(f)
-// 	if err != nil {
-// 		log.Fatal(err)
-// 	}
-// 	log.Print(m.Format()) // The detected format.
-// 	log.Print(m.Title())  // The title of the track (see Metadata interface for more details).
+//
+//	m, err := tag.ReadFrom(f)
+//	if err != nil {
+//		log.Fatal(err)
+//	}
+//	log.Print(m.Format()) // The detected format.
+//	log.Print(m.Title())  // The title of the track (see Metadata interface for more details).
 package tag
 
 import (
@@ -28,12 +29,12 @@ var ErrNoTagsFound = errors.New("no tags found")
 // Returns non-nil error if the format of the given data could not be determined, or if there was a problem
 // parsing the data.
 func ReadFrom(r io.ReadSeeker) (Metadata, error) {
-	b, err := readBytes(r, 11)
+	b, err := readBytes(r, 12)
 	if err != nil {
 		return nil, err
 	}
 
-	_, err = r.Seek(-11, io.SeekCurrent)
+	_, err = r.Seek(-12, io.SeekCurrent)
 	if err != nil {
 		return nil, fmt.Errorf("could not seek back to original position: %v", err)
 	}
@@ -53,6 +54,9 @@ func ReadFrom(r io.ReadSeeker) (Metadata, error) {
 
 	case string(b[0:4]) == "DSD ":
 		return ReadDSFTags(r)
+
+	case string(b[0:4]) == "RIFF" && string(b[8:12]) == "WAVE":
+		return ReadWAVTags(r)
 	}
 
 	m, err := ReadID3v1Tags(r)
@@ -77,6 +81,7 @@ const (
 	ID3v2_4       Format = "ID3v2.4" // ID3v2.4 tag format.
 	MP4           Format = "MP4"     // MP4 tag (atom) format (see http://www.ftyps.com/ for a full file type list)
 	VORBIS        Format = "VORBIS"  // Vorbis Comment tag format.
+	RIFF          Format = "RIFF"    // RIFF INFO tag format.
 )
 
 // FileType is an enumeration of the audio file types supported by this package, in particular
@@ -95,6 +100,7 @@ const (
 	FLAC            FileType = "FLAC" // FLAC file
 	OGG             FileType = "OGG"  // OGG file
 	DSF             FileType = "DSF"  // DSF file DSD Sony format see https://dsd-guide.com/sites/default/files/white-papers/DSFFileFormatSpec_E.pdf
+	WAV             FileType = "WAV"  // WAV audio file
 )
 
 // Metadata is an interface which is used to describe metadata retrieved by this package.
@@ -144,4 +150,15 @@ type Metadata interface {
 	// Raw returns the raw mapping of retrieved tag names and associated values.
 	// NB: tag/atom names are not standardised between formats.
 	Raw() map[string]interface{}
+}
+
+// ExtendedMetadata exposes full ISO date strings, multi-value artists,
+// multi-value raw lookups, and multiple embedded pictures while keeping
+// compatibility with Metadata callers.
+type ExtendedMetadata interface {
+	Metadata
+	Date() string
+	Artists() []string
+	Pictures() []*Picture
+	Values(key string) []string
 }

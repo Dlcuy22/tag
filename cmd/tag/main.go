@@ -13,8 +13,8 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/dhowden/tag"
-	"github.com/dhowden/tag/mbz"
+	"github.com/dlcuy22/tag"
+	"github.com/dlcuy22/tag/mbz"
 )
 
 var usage = func() {
